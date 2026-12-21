@@ -75,10 +75,54 @@ tasks:
         fi
 
   dependency:update:
-    desc: Update dependency metadata for this repository
+    desc: Update managed dependencies
     cmds:
       - task: alpine:update
       - task: packages:update
+      - task: images:update
+
+  images:update:
+    desc: Update pinned build images after verifying both architectures
+    cmds:
+      - |
+        set -euo pipefail
+        candidate="$(mktemp)"
+        trap 'rm -f "$candidate" "$candidate.next"' EXIT
+        cp Dockerfile "$candidate"
+
+        update_image() {
+          local upstream="$1" image="$2" stage="$3"
+          local prefix="FROM $image:" suffix=" AS $stage" current version latest
+          current="$(awk -v prefix="$prefix" -v suffix="$suffix" '
+            index($0, prefix) == 1 && substr($0, length($0) - length(suffix) + 1) == suffix {
+              print substr($0, length(prefix) + 1, length($0) - length(prefix) - length(suffix))
+            }' "$candidate")"
+          version="$(curl -fsSL --retry 2 --max-time 15 "https://api.github.com/repos/$upstream/releases/latest" |
+            jq -er '.tag_name | strings | select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))')"
+          latest="$version"
+          if [ "$stage" = terraform ]; then
+            printf '%s\n' "$current" | grep -Eq '^[0-9]+\.[0-9]+$'
+            latest="${version#v}"
+            latest="${latest%.*}"
+          else
+            printf '%s\n' "$current" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'
+          fi
+          if [ "$current" = "$latest" ] || [ "$(printf '%s\n' "$current" "$latest" | sort -V | tail -1)" != "$latest" ]; then
+            return 0
+          fi
+          if ! docker buildx imagetools inspect --raw "$image:$latest" |
+            jq -e '[.manifests[]? | select(.platform.os == "linux") | .platform.architecture] | contains(["amd64", "arm64"])' >/dev/null; then
+            echo "ERROR: $image:$latest is not available for Linux amd64 and arm64" >&2
+            return 1
+          fi
+          awk -v old="$prefix$current$suffix" -v new="$prefix$latest$suffix" '{ print ($0 == old ? new : $0) }' "$candidate" > "$candidate.next"
+          mv "$candidate.next" "$candidate"
+          echo "UPDATE: $image $current -> $latest"
+        }
+
+        update_image hashicorp/terraform hashicorp/terraform terraform
+        update_image terraform-linters/tflint ghcr.io/terraform-linters/tflint tflint
+        cmp -s Dockerfile "$candidate" || cp "$candidate" Dockerfile
 
   version:get:
     desc: Get current version
