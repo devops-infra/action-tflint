@@ -1,8 +1,8 @@
 # check=skip=InvalidDefaultArgInFrom
 
 ARG ALPINE_VERSION
-FROM hashicorp/terraform:1.16 AS terraform
-FROM ghcr.io/terraform-linters/tflint:v0.64.0 AS tflint
+FROM hashicorp/terraform:1.17 AS terraform
+FROM ghcr.io/terraform-linters/tflint:v0.66.0 AS tflint
 
 # Build
 FROM alpine:${ALPINE_VERSION}
